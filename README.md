@@ -278,6 +278,18 @@ npm test             # 跑全量：Host 单测 + 播客解析 + 网络电台（�
 
 ---
 
+## 播放异常排查手册
+
+遇到「列表能显示但点播放没反应」「能从头播但不能断点续播 / 拖进度条」这类问题时，按
+[docs/playback-troubleshooting.md](docs/playback-troubleshooting.md) 的顺序排查：
+
+1. 先确认形态与 DSH 版本（浏览器版 vs Electron 桌面版；0.2.x vs 0.3.x）；
+2. 看是 JSON 接口正常但媒体失败，还是媒体可播但不可 seek（`audio.seekable` 是否为 0）；
+3. 查 DSH 当前版本的路由鉴权 / Host-Origin 栅栏规则（0.3.x 默认 `auth: required`）；
+4. 最后才怀疑插件自身逻辑——里面记录了每次线上故障的现象、根因、证据与修复提交。
+
+---
+
 ## License
 
 [MIT](LICENSE) — 原项目版权归原作者，本修改版同样以 MIT 发布。
