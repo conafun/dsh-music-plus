@@ -236,6 +236,7 @@ function boot({ files = {}, musicFiles = {} } = {}) {
   const fs = makeFs(home)
   const registered = []
   const tools = []
+  const requestMiddleware = []
   const loader = {
     name: 'test-loader',
     ctx: {
@@ -253,6 +254,10 @@ function boot({ files = {}, musicFiles = {} } = {}) {
       systemPrompt: {
         section: () => {},
       },
+      on: (name, listener) => {
+        if (name === 'webserver/request') requestMiddleware.push(listener)
+        return () => {}
+      },
       effect: (fn) => { fn() },
     },
   }
@@ -268,12 +273,47 @@ function boot({ files = {}, musicFiles = {} } = {}) {
     try { rmSync(home, { recursive: true, force: true }) } catch {}
   }
 
-  return { home, musicDir, handler, tools, cleanup }
+  return { home, musicDir, handler, tools, routes, requestMiddleware, cleanup }
 }
 
 afterEach(() => { /* cleanup handled per-boot to avoid cross-test state */ })
 
 describe('dsh-music-plus host routes', () => {
+  it('媒体路由只对受信任桌面源（dsh-app://app）的 GET/HEAD 放行匿名，其余保持 required（DSH 0.3.0 鉴权）', () => {
+    const { routes, requestMiddleware, cleanup } = boot()
+    try {
+      const route = routes.find((r) => r.kind === 'prefix' && r.path === '/dsh-music-plus')
+      expect(route).toBeTruthy()
+      expect(typeof route.auth).toBe('function')
+      expect(requestMiddleware.length).toBeGreaterThan(0)
+      const middleware = requestMiddleware[0]
+      const ask = (method, url, headers) => {
+        const req = { method, url, headers: { ...(headers || {}) } }
+        let called = false
+        middleware(req, {}, () => { called = true })
+        expect(called).toBe(true)
+        return { policy: route.auth({ method, url: new URL(url, 'http://x'), headers: req.headers }), headers: req.headers }
+      }
+
+      // 桌面页面源的媒体 GET/HEAD：中间件清掉会触发 Host/Origin 栅栏的头并打上进程内标记，
+      // 路由 auth 才放行匿名
+      const a = ask('GET', '/dsh-music-plus/0', { origin: 'dsh-app://app', 'sec-fetch-site': 'cross-site' })
+      expect(a.policy).toBe('anonymous')
+      expect(a.headers.origin).toBeUndefined()
+      expect(a.headers['sec-fetch-site']).toBeUndefined()
+      expect(ask('HEAD', '/dsh-music-plus/file?path=x', { origin: 'dsh-app://app' }).policy).toBe('anonymous')
+
+      // 其它接口 / 非 GET / 别的来源 / 无来源：中间件不动，路由必须保持 required
+      expect(ask('GET', '/dsh-music-plus/manifest', { origin: 'dsh-app://app' }).policy).toBe('required')
+      expect(ask('POST', '/dsh-music-plus/set-root', { origin: 'dsh-app://app' }).policy).toBe('required')
+      expect(ask('POST', '/dsh-music-plus/0', { origin: 'dsh-app://app' }).policy).toBe('required')
+      const evil = ask('GET', '/dsh-music-plus/0', { origin: 'https://evil.example' })
+      expect(evil.policy).toBe('required')
+      expect(evil.headers.origin).toBe('https://evil.example') // 不会被改写
+      expect(ask('GET', '/dsh-music-plus/0').policy).toBe('required')
+    } finally { cleanup() }
+  })
+
   it('reports the scanned library via /dsh-music-plus/manifest', async () => {
     const { handler, musicDir, cleanup } = boot({
       musicFiles: { 'a.mp3': 'AUDIO-A', 'b.flac': 'AUDIO-B' },

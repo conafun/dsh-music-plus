@@ -146,6 +146,15 @@
      `setMediaSrc` 只对本机 Host 媒体开启，并在 CORS 失败时允许不带 `crossOrigin` 降级重试一次。
    - 副作用：Host 半的 CORS 头只在应用**启动时**加载，因此「只刷新页面」时续播可用、但本地音乐频谱
      可能静止；**完整重启桌面应用**后两者都正常。
+   - **DSH 0.3.0+ 鉴权变化（2026-12 实测）**：`webServer` 路由默认 `auth: 'required'`，且所有请求先过
+     Host/Origin 栅栏（Origin 必须是同源 http(s) authority，`dsh-app://app` 直接 403）。桌面版页面源是
+     `dsh-app://app`，直连 `http://127.0.0.1:<port>` 的媒体请求不带鉴权 cookie 且 Origin 会触发栅栏，
+     表现为「**列表能显示、点播放没反应**」——看起来像播放逻辑坏了，其实是 401/403。
+     解决：`lib/index.js` 用 `webserver/request` 中间件（早于路由/鉴权）只对「媒体 GET/HEAD +
+     Origin 是 `dsh-app://app`」的请求清掉 `origin`/`sec-fetch-site` 并打一个进程内 Symbol 标记，
+     路由 `auth` 选择器只对带标记的媒体请求返回 `anonymous`；其余接口/来源/方法保持 `required`。
+     **不要**直接把整条路由放开 `anonymous`，也不要为此依赖 cookie（跨源 `crossOrigin="anonymous"`
+     本来就不带 cookie）。
 
 ## 7. 测试
 
