@@ -347,6 +347,9 @@ describe('dsh-music-plus podcast', () => {
   })
 
   it('restores the last podcast from the dedicated channel after a reload', async () => {
+    // The podcast must still be subscribed — an unsubscribed one must not be restored.
+    podcastsServer = [{ id: 'pod-new', url: 'http://cdn/feed.xml', title: '测试播客', description: '', image: '',
+      episodes: [{ title: 'EP1', url: 'http://cdn/e1.mp3', duration: 120 }, { title: 'EP2', url: 'http://cdn/e2.mp3', duration: 60 }] }]
     // Simulate a previous session that saved a podcast at EP1/12s (dedicated endpoint).
     podcastPlayServer = {
       podId: 'pod-new', epIdx: 0, name: 'EP1', position: 12, duration: 120, ts: 999999999,
@@ -364,6 +367,67 @@ describe('dsh-music-plus podcast', () => {
     const state = registered.find((r) => r.id === 'music-player-plus-panel').elementFactory()
     const { div, unmount } = mount(state)
     expect(div.textContent).toContain('播客')
+    unmount()
+  })
+
+  it('已退订播客的旧断点不再恢复，继续恢复本地音乐（回归：重启后变成已退订的播客）', async () => {
+    manifest = {
+      root: '/music',
+      tracks: [{ id: '0', name: 'MySong.mp3', url: '/dsh-music-plus/0', size: 10, ext: 'mp3', path: '/music/MySong.mp3' }],
+      count: 1,
+      playlists: [makePlaylist('pl-fav', '我最喜欢', true, [])],
+    }
+    podcastsServer = [] // 该播客已经退订
+    podcastPlayServer = {
+      podId: 'pod-gone', epIdx: 0, name: 'EP-GONE', position: 12, duration: 120, ts: 999999999,
+      queue: [{ title: 'EP-GONE', url: 'http://cdn/e1.mp3' }],
+      queueSource: { podId: 'pod-gone', title: '已退订' },
+    }
+    prefsServer['dsh-music-playback'] = JSON.stringify({
+      kind: 'local', scope: { kind: 'library' }, id: '0', name: 'MySong.mp3', position: 5, duration: 120, ts: 1000,
+    })
+    factory = null; registered = []
+    vi.resetModules()
+    await bootClient()
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+
+    const bar = registered.find((r) => r.id === 'music-player-plus-bar').elementFactory()
+    const { div, unmount } = mount(bar)
+    expect(div.textContent).toContain('MySong')
+    expect(div.textContent).not.toContain('EP-GONE')
+    unmount()
+  })
+
+  it('退订当前查看的播客不会让播放面板崩溃（activePod 为空回退「全部」视图）', async () => {
+    podcastsServer = [
+      { id: 'pod-a', url: 'http://a.xml', title: '播客A', description: '', image: '', episodes: [
+        { title: 'A1', url: 'http://a/1.mp3', duration: 60 },
+      ] },
+      { id: 'pod-b', url: 'http://b.xml', title: '播客B', description: '', image: '', episodes: [
+        { title: 'B1', url: 'http://b/1.mp3', duration: 90 },
+      ] },
+    ]
+    factory = null; registered = []
+    vi.resetModules()
+    await bootClient()
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+
+    const panel = registered.find((r) => r.id === 'music-player-plus-panel').elementFactory()
+    const { div, unmount } = mount(panel)
+    const podTab = [...div.querySelectorAll('.dsh-music-tab')].find((b) => b.textContent === '播客')
+    act(() => { podTab.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    act(() => { div.querySelectorAll('.dsh-music-podcast-src')[0].dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    // 进入播客A详情，点「退订」
+    const unsubscribe = [...div.querySelectorAll('.dsh-music-podcast-actions button')].find((b) => b.textContent === '退订')
+    expect(unsubscribe).toBeTruthy()
+    // 旧实现在这次点击后渲染 activePod.id 会抛 TypeError，这里必须不崩并回退到聚合视图
+    expect(() => act(() => { unsubscribe.dispatchEvent(new MouseEvent('click', { bubbles: true })) })).not.toThrow()
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
+    expect(div.textContent).toContain('播客B')
+    expect(div.textContent).not.toContain('播客A')
+    expect(div.querySelector('.dsh-music-podcast')).toBeTruthy()
     unmount()
   })
 

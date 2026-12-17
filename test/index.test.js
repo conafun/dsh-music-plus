@@ -314,6 +314,32 @@ describe('dsh-music-plus host routes', () => {
     } finally { cleanup() }
   })
 
+  it('退订播客会一并清掉该播客的续播断点（podcast-play），避免重启又恢复已退订的播客', async () => {
+    const { handler, cleanup } = boot({
+      files: {
+        '.dsh/dsh-music-plus-podcasts.json': JSON.stringify({
+          version: 1,
+          podcasts: [{ id: 'pod-x', url: 'http://x/feed', title: 'X', description: '', image: '',
+            episodes: [{ title: 'e1', url: 'http://x/1.mp3', duration: 60 }], addedAt: 1, refreshedAt: 1, err: '' }],
+        }),
+        '.dsh/dsh-music-plus-podcast-play.json': JSON.stringify({
+          podId: 'pod-x', epIdx: 0, name: 'e1', position: 5, duration: 60, ts: 123,
+          queueSource: { podId: 'pod-x', title: 'X' }, queue: [{ title: 'e1', url: 'http://x/1.mp3' }],
+        }),
+      },
+    })
+    try {
+      const res1 = makeRes()
+      await handler(makeReq({ method: 'POST', url: '/dsh-music-plus/podcasts/remove',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'pod-x' }) }), res1)
+      expect(res1.status).toBe(200)
+      expect(JSON.parse(res1.body).removed).toBe(1)
+      const res2 = makeRes()
+      await handler(makeReq({ url: '/dsh-music-plus/podcast-play' }), res2)
+      expect(JSON.parse(res2.body).play).toBeNull()
+    } finally { cleanup() }
+  })
+
   it('reports the scanned library via /dsh-music-plus/manifest', async () => {
     const { handler, musicDir, cleanup } = boot({
       musicFiles: { 'a.mp3': 'AUDIO-A', 'b.flac': 'AUDIO-B' },

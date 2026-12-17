@@ -15,6 +15,8 @@
 | 能从头播，但**断点续播 / 拖进度条没反应** | 媒体不可 seek（常见：桌面版 `dsh-app://` 转发丢了 `content-length`） | `audio.seekable.length` 是否为 0；`audio.src` 是相对路径还是绝对 HTTP 地址 |
 | 只有本地音乐异常，电台/播客正常 | 本地媒体走了本机 Host 路由；外站媒体直连外站 | 看是不是只影响 `/dsh-music-plus/<id>` 和 `/dsh-music-plus/file` |
 | 点 ▶ 没反应、点下一首正常 | 恢复态（刷新/重启后）的播放逻辑 | 暂停点是否 >0；是否走了同步 seek；见文末案例 1 |
+| **点「列表」打不开 / 面板空白** | 面板渲染抛异常（常见：某个列表项被删除后仍被当作当前项渲染） | 是否刚退订/删除了正在查看的条目；DevTools Console 是否 `Cannot read properties of null (reading 'id')` |
+| 重启后自动恢复成**已经退订的播客**而不是本地音乐 | 恢复逻辑没校验订阅是否仍存在；旧断点（podcast-play）没清 | 看 `podcast-play` 的 podId 是否还在 `podcasts` 列表里；见案例 D |
 
 ---
 
@@ -104,6 +106,39 @@
   - 浏览器版（无 `__DSH_TRANSPORT__`）与 0.2.x 行为不变（`ctx.on` 有 typeof 保护）。
 - **教训**：DSH 升级后先查「路由鉴权 / 请求栅栏」这类新规则；`webserver/request` 是早于鉴权的
   中间件入口，`webServer.register` 的 `auth` 是每路由策略。不要把整条前缀路由直接放开 anonymous。
+
+### 案例 D（面板崩溃 / 误恢复）— 退订播客后控制面板打不开，重启后恢复成已退订的播客
+
+- **现象 1**：在播客页打开某个订阅的详情（`activeId` 指向它），点该订阅的「退订」后，整个控制
+  面板再也打不开（列表按钮点了没反应）。
+- **根因 1**：`PodcastPanel` 渲染时判断的是 `activeId === null ? 聚合视图 : 详情视图`，但退订成功后
+  `podcasts` 已移除该订阅，`activePod` 变成 `null`、`activeId` 还是旧 id，渲染进入详情分支读取
+  `activePod.id` 直接抛 `TypeError: Cannot read properties of null (reading 'id')`。React 子树崩溃，
+  面板失效。`useEffect` 里重置 `activeId` 的代码发生在渲染之后，救不了这次渲染。
+- **现象 2**：重启 Harness 后，明明之前是本地音乐，却被恢复成一个已经退订的播客（「网络电台」）；
+  退订后若还播放该播客的旧队列，播放条还会显示已退订的内容。
+- **根因 2**：两处都没有校验订阅是否仍存在：
+  1. `lib/index.js` 的 `/podcasts/remove` 只删了订阅列表，没有清 `dsh-music-plus-podcast-play.json`
+     里该播客的断点；
+  2. `lib/client.js` 的 `restorePodcastPlayback` 只看保存下来的 `queue`（即使播客已退订也能恢复），
+     `loadTracks` 用 `playTs >= locTs` 直接把它当作恢复成功，于是本地音乐断点也被跳过。
+  另外退订当前正在播放的播客时，客户端没有停止播放 / 清理 `podcastQueue`、`scope`。
+- **修复**：
+  - `PodcastPanel`：渲染判断改为 `activePod === null`（无当前订阅时回退「全部」聚合视图）；退订时先
+    `setActiveId(null)`；
+  - `apiPodcastRemove`：退订成功后清理属于该播客的 `podcastQueue` / `podcastQueueSource` / `scope`，
+    若正在播放则 `stop()`，并清掉 `PREF_PLAYBACK` 中指向它的记录；
+  - `restorePodcastPlayback`：先确认该 `podId` 仍在 `/dsh-music-plus/podcasts` 订阅列表中，否则返回
+    `false`（`loadTracks` 改 `await`，失败就继续走本地音乐的 `restoreLatest`）；
+  - Host `/podcasts/remove`：同步清掉 `podcast-play` 中该播客的断点。
+- **教训**：
+  - 「当前选中项」是组件状态，但列表数据会异步变化——渲染时必须对 `activeX === null` 做兜底，
+    不能只依赖 `useEffect` 事后重置；
+  - 任何「恢复上次状态」功能，都要校验它引用的对象仍然存在（订阅/歌单/曲目都是如此），
+    否则旧状态会盖过新状态；
+  - 删除动作要级联清理关联的断点记录。
+- **回归测试**：`test/client.test.js` 新增「退订当前查看的播客不会让播放面板崩溃」「已退订播客的旧断点
+  不再恢复，继续恢复本地音乐」；`test/index.test.js` 新增「退订播客会一并清掉续播断点」。
 
 ---
 
